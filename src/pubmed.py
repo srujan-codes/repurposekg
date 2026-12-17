@@ -10,6 +10,7 @@ more than chance; lift well above 1 means they are genuinely studied together.
 E-utilities needs no API key below 3 requests/second. Be polite: this is a
 public service.
 """
+import os
 import time
 import urllib.parse
 import urllib.request
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field
 
 BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 TOOL = "repurposekg"
-EMAIL = "vooturisrujan@outlook.com"   # E-utilities asks for a contact
+EMAIL = os.environ.get("NCBI_EMAIL", "")   # E-utilities asks for a contact
 PAUSE = 0.4
 TOTAL_PUBMED = 37_000_000   # order-of-magnitude denominator for lift
 
