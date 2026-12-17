@@ -60,8 +60,9 @@ def degree_normalise(mat, damping):
         return mat
     out_deg = np.asarray(mat.sum(axis=1)).ravel()
     in_deg = np.asarray(mat.sum(axis=0)).ravel()
-    out_w = np.where(out_deg > 0, out_deg ** -damping, 0.0)
-    in_w = np.where(in_deg > 0, in_deg ** -damping, 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out_w = np.where(out_deg > 0, out_deg ** -damping, 0.0)
+        in_w = np.where(in_deg > 0, in_deg ** -damping, 0.0)
     return sparse.diags(out_w) @ mat @ sparse.diags(in_w)
 
 
