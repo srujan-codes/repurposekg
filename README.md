@@ -214,3 +214,29 @@ returns a 133-byte pointer. The media.githubusercontent URL returns the real
 | `explain.py` | per-metapath score breakdown and intermediate node extraction |
 | `sweep.py` | hyperparameter sweep harness (written, not run) |
 | `train_model.py` | ComplEx training, superseded by DWPC |
+
+## Quickstart
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python src/download_data.py   # Hetionet edges and nodes into data/
+python src/split.py           # fixed seed (42), same split every run
+export NCBI_EMAIL="you@example.com"   # optional, contact for PubMed requests
+streamlit run app.py
+```
+
+`data/` and the trained model weights are not in the repo. The scripts above create what the app needs.
+
+## Quickstart
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python src/download_data.py   # Hetionet edges and nodes into data/
+python src/split.py           # fixed seed (42), same split every run
+export NCBI_EMAIL="you@example.com"   # optional, contact for PubMed requests
+streamlit run app.py
+```
+
+`data/` and the trained model weights are not in the repo. The scripts above create what the app needs.

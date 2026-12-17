@@ -20,6 +20,12 @@ import ground as ground_mod
 
 st.set_page_config(page_title="RepurposeKG", layout="wide")
 
+_data = Path(__file__).parent / "data"
+_needed = ["edges.sif.gz", "nodes.tsv", "splits/train.tsv", "splits/valid.tsv", "splits/test.tsv"]
+if [f for f in _needed if not (_data / f).exists()]:
+    st.error("Data files are missing. Run `python src/download_data.py` and then `python src/split.py`, then reload.")
+    st.stop()
+
 
 @st.cache_resource(show_spinner="Building graph matrices...")
 def get_explainer():
