@@ -104,7 +104,7 @@ def run_one(config: dict, edges, nodes, valid, positives,
     torch.manual_seed(SEED)
     model = MODELS[config["model"]](triples_factory=factory,
                                     embedding_dim=EMBEDDING_DIM,
-                                    random_seed=SEED)
+                                    random_seed=SEED).to("cuda" if torch.cuda.is_available() else "cpu")
     loop = SLCWATrainingLoop(
         model=model,
         triples_factory=factory,
