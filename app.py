@@ -1,64 +1,92 @@
 """RepurposeKG demo.
 
+Loads precomputed metapath scores (precomputed/demo_data.pkl, 7 MB) rather
+than building the graph at runtime, so it fits in a small container. Rebuild
+with: python src/precompute.py
+
 Deliberately not just a ranked list. The evaluation behind this system found
 that most of its ranking performance comes from paths through known treatment
 edges rather than from biology, so the interface exposes that per candidate
-and lets the user filter on it. A candidate ranked only because it resembles
-an existing drug is a weak repurposing hypothesis, and the user should be
-able to see which ones those are.
+and lets the user filter on it.
 """
+import pickle
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent / "src"))
-
+import numpy as np
 import pandas as pd
 import streamlit as st
 
-import explain as explain_mod
-import ground as ground_mod
+ROOT = Path(__file__).parent
+sys.path.insert(0, str(ROOT / "src"))
+
+import pubmed
+
+CTD_ROUTING = {"CrCtD", "CtDrD", "CcSEcC_tD"}
+CLAIMS = {
+    "CrCtD": "a chemically similar compound already treats this disease",
+    "CtDrD": "this compound already treats a related disease",
+    "CcSEcC_tD": "a compound with a similar side-effect profile treats this disease",
+    "CbGaD": "this compound binds a gene associated with the disease",
+    "CuGaD": "this compound upregulates a gene associated with the disease",
+    "CdGaD": "this compound downregulates a gene associated with the disease",
+    "CuGdD": "this compound upregulates a gene the disease downregulates",
+    "CdGuD": "this compound downregulates a gene the disease upregulates",
+}
 
 st.set_page_config(page_title="RepurposeKG", layout="wide")
 
-_data = Path(__file__).parent / "data"
-_needed = ["edges.sif.gz", "nodes.tsv", "splits/train.tsv", "splits/valid.tsv", "splits/test.tsv"]
-if [f for f in _needed if not (_data / f).exists()]:
-    st.error("Data files are missing. Run `python src/download_data.py` and then `python src/split.py`, then reload.")
-    st.stop()
+
+@st.cache_resource(show_spinner="Loading precomputed scores...")
+def load():
+    path = ROOT / "precomputed" / "demo_data.pkl"
+    if not path.exists():
+        st.error("precomputed/demo_data.pkl is missing. "
+                 "Run `python src/precompute.py` and commit the result.")
+        st.stop()
+    with open(path, "rb") as fh:
+        return pickle.load(fh)
 
 
-@st.cache_resource(show_spinner="Building graph matrices...")
-def get_explainer():
-    return explain_mod.Explainer()
+D = load()
+MPS = D["metapaths"]
+CTD_COLS = [m for m in MPS if m in CTD_ROUTING]
 
 
 @st.cache_data(show_spinner=False)
-def get_ranking(disease_id, top_n):
-    return get_explainer().rank(disease_id, top_n=top_n)
+def rank(disease_id, top_n):
+    j = D["diseases"].index(disease_id)
+    cols = {mp: D["metapath_blocks"][mp][:, j] for mp in MPS}
+    total = np.sum(list(cols.values()), axis=0)
+
+    df = pd.DataFrame({
+        "compound": D["compounds"],
+        "name": D["compound_names"],
+        "score": total,
+    })
+    for mp, v in cols.items():
+        df[mp] = v
+
+    ctd = df[CTD_COLS].sum(axis=1)
+    df["ctd_share"] = np.where(df.score > 0, ctd / df.score.replace(0, np.nan), 0)
+    df["top_metapath"] = df[MPS].idxmax(axis=1)
+    held = set(D["held_by_disease"].get(disease_id, []))
+    df["held_out_positive"] = df.compound.isin(held)
+    return df.nlargest(top_n, "score").reset_index(drop=True)
 
 
 @st.cache_data(show_spinner="Querying PubMed...")
-def get_evidence(compound_id, disease_id):
-    g = ground_mod.ground(get_explainer(), compound_id, disease_id)
-    return {
-        "claim": g.mechanism_claim,
-        "support": g.graph_support,
-        "ctd_share": g.ctd_share,
-        "verdict": g.evidence.verdict,
-        "lift": g.evidence.lift,
-        "joint": g.evidence.joint_hits,
-        "abstracts": g.evidence.abstracts,
-        "caution": g.caution,
-    }
+def evidence(compound_name, disease_name):
+    ev = pubmed.fetch_evidence(compound_name, disease_name)
+    return {"verdict": ev.verdict, "lift": ev.lift, "joint": ev.joint_hits,
+            "abstracts": ev.abstracts, "error": ev.error}
 
-
-ex = get_explainer()
 
 st.title("RepurposeKG")
 st.caption(
     "Drug repurposing candidates from the Hetionet knowledge graph, with each "
     "prediction traced to the graph path that produced it. "
-    "**This is not a discovery tool and no output here is a claim about biology.**")
+    "**Not a discovery tool. No output here is a claim about biology.**")
 
 with st.expander("How well does this actually work?"):
     st.markdown("""
@@ -70,85 +98,94 @@ Measured on 114 held-out compound-disease pairs:
 | degree only | 0.797 | 0.219 |
 | this system (DWPC) | **0.946** | **0.614** |
 
-But an ablation found most of that gain comes from three metapaths that route
-through *known treatment edges* - essentially "a similar drug already treats
-this disease." Remove them and performance drops to 0.746, statistically
-indistinguishable from ranking drugs by how well connected they are.
+An ablation found most of that gain comes from three metapaths that route
+through *known treatment edges*, essentially "a similar drug already treats
+this disease." Remove them and performance drops to 0.746, which is
+statistically indistinguishable from ranking drugs by how well connected
+they are.
 
-That is why every candidate below shows a **label-adjacency share**. High
-means the system ranked it by resemblance to an existing treatment. Low means
-the ranking came from mechanistic paths, which is more interesting and also
-less reliable: those paths cover only 30% of the compound pool.
+That is why every candidate shows a **label-adjacency share**. High means it
+was ranked by resemblance to an existing treatment. Low means the ranking
+came from mechanistic paths, which is more interesting and also less
+reliable, since those paths cover only 30% of the compound pool.
+
+Full method and caveats: see the README.
 """)
 
-diseases = sorted(
-    [(ex.name[d], d) for d in ex.diseases if d in ex.index],
-    key=lambda x: x[0])
+names = D["disease_names"]
+default = names.index("breast cancer") if "breast cancer" in names else 0
 
-col1, col2, col3 = st.columns([3, 1, 1])
-with col1:
-    label = st.selectbox("Disease", [d[0] for d in diseases],
-                         index=[d[0] for d in diseases].index("breast cancer")
-                         if any(d[0] == "breast cancer" for d in diseases) else 0)
-with col2:
+c1, c2, c3 = st.columns([3, 1, 1])
+with c1:
+    label = st.selectbox("Disease", names, index=default)
+with c2:
     top_n = st.number_input("Candidates", 5, 50, 15, step=5)
-with col3:
+with c3:
     max_ctd = st.slider("Max label-adjacency", 0.0, 1.0, 1.0, 0.05,
                         help="Filter out candidates ranked mainly by "
                              "similarity to existing treatments")
 
-disease_id = dict(diseases)[label]
-ranked = get_ranking(disease_id, 200)
-shown = ranked[ranked.ctd_share <= max_ctd].head(top_n)
+disease_id = D["diseases"][names.index(label)]
+ranked = rank(disease_id, 200)
+shown = ranked[ranked.ctd_share <= max_ctd].head(int(top_n))
 
 if shown.empty:
-    st.warning("No candidates below that label-adjacency threshold. "
-               "Raise the slider.")
+    st.warning("No candidates below that threshold. Raise the slider.")
     st.stop()
 
 st.markdown(f"### {len(shown)} candidates for {label}")
 if max_ctd < 1.0:
-    st.caption(f"Filtered from {len(ranked.head(top_n))} to {len(shown)} by "
-               f"label-adjacency <= {max_ctd:.0%}")
+    st.caption(f"Label-adjacency filter at {max_ctd:.0%} removed "
+               f"{len(ranked.head(int(top_n))) - len(shown)} of the top "
+               f"{int(top_n)}")
 
 table = shown[["name", "score", "top_metapath", "ctd_share",
                "held_out_positive"]].copy()
 table.columns = ["compound", "score", "top metapath", "label-adjacency",
                  "known treatment (held out)"]
 table["score"] = table["score"].round(3)
-table["label-adjacency"] = (table["label-adjacency"] * 100).round(0).astype(int).astype(str) + "%"
-st.dataframe(table, use_container_width=True, hide_index=True)
+table["label-adjacency"] = (table["label-adjacency"] * 100).round().astype(int).astype(str) + "%"
+st.dataframe(table, width='stretch', hide_index=True)
 
 st.markdown("### Inspect a candidate")
 pick = st.selectbox("Compound", shown.name.tolist())
 row = shown[shown.name == pick].iloc[0]
 
-if st.button("Fetch evidence", type="primary"):
-    ev = get_evidence(row.compound, disease_id)
+left, right = st.columns(2)
+with left:
+    st.markdown("**Graph reasoning**")
+    st.write(f"Why ranked: {CLAIMS.get(row.top_metapath, row.top_metapath)}")
+    nodes = D["intermediates"].get(f"{row.compound}|{disease_id}", [])
+    if nodes:
+        for n in nodes:
+            st.write(f"- {n['kind']}: {n['name']}")
+    else:
+        st.write("No named intermediates cached for this candidate.")
+    st.metric("Label-adjacency share", f"{row.ctd_share:.0%}")
+    if row.ctd_share > 0.5:
+        st.warning("Ranked mainly by similarity to existing treatments. "
+                   "This concerns where the score came from, not whether "
+                   "the drug works.")
 
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Graph reasoning**")
-        st.write(f"Why ranked: {ev['claim']}")
-        if ev["support"]:
-            for n in ev["support"][:3]:
-                st.write(f"- {n['kind']}: {n['name']}")
+with right:
+    st.markdown("**Literature**")
+    if st.button("Fetch PubMed evidence", type="primary"):
+        ev = evidence(row["name"], label)
+        if ev["error"]:
+            st.error(f"PubMed lookup failed: {ev['error']}")
         else:
-            st.write("No named intermediates for this metapath.")
-        st.metric("Label-adjacency share", f"{ev['ctd_share']:.0%}")
-
-    with right:
-        st.markdown("**Literature**")
-        st.write(ev["verdict"])
-        st.caption(
-            f"{ev['joint']} papers co-mention the pair; lift {ev['lift']:.1f}x "
-            "over what term frequency alone predicts. Lift near 1 means the "
-            "two terms appear together no more than chance.")
-        for a in ev["abstracts"][:3]:
-            st.markdown(f"[{a['year']}] [{a['title'][:90]}]({a['url']})")
-
-    if ev["caution"]:
-        st.warning(f"**Caution:** {ev['caution']}")
+            st.write(ev["verdict"])
+            st.caption(
+                f"{ev['joint']} papers co-mention the pair; lift "
+                f"{ev['lift']:.1f}x over what term frequency alone predicts. "
+                "Lift near 1 means they appear together no more than chance.")
+            for a in ev["abstracts"][:3]:
+                st.markdown(f"[{a['year']}] [{a['title'][:90]}]({a['url']})")
+            if ev["joint"] > 0 and ev["lift"] < 2:
+                st.warning("Co-mentioned no more often than two unrelated "
+                           "popular terms would be.")
+    else:
+        st.caption("Click to query PubMed for this pair. Takes a few seconds.")
 
 st.divider()
 st.caption(
