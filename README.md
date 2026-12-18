@@ -1,5 +1,7 @@
 # RepurposeKG
 
+**Live demo: https://repurposekg-akyrsib9k6iybmpeiebl37.streamlit.app/**
+
 Drug repurposing over the [Hetionet](https://het.io) biomedical knowledge
 graph, built to answer one question: **how much of a link prediction model's
 apparent ability to find repurposing candidates is real signal, and how much
